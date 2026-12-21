@@ -193,13 +193,15 @@ describe("SocketTransport concurrent", () => {
     // Wait to ensure requests have been sent and received by handler
     await new Promise((r) => setTimeout(r, 50));
 
+    // Observe rejections before disconnect: pending sends fail immediately,
+    // while disconnect itself now waits for the physical socket to close.
+    const sendAssertions = sendPromises.map((p) => expect(timeout(p, 2000)).rejects.toThrow());
+
     // Disconnect should return within 2s
     await expect(timeout(client.disconnect(), 2000)).resolves.toBeUndefined();
 
-    // All inflight sends should complete within 2s (reject, no deadlock)
-    for (const p of sendPromises) {
-      await expect(timeout(p, 2000)).rejects.toThrow();
-    }
+    // All inflight sends reject without deadlocking.
+    await Promise.all(sendAssertions);
 
     cleanup();
   });
@@ -340,5 +342,32 @@ describe("SocketTransport concurrent", () => {
     ).resolves.toBeUndefined();
 
     cleanup();
+  });
+
+  it("disconnect destroys the frame dispatcher socket while the peer stays open", async () => {
+    const tcpServer = net.createServer({ allowHalfOpen: true });
+    await new Promise<void>((resolve) => tcpServer.listen(0, "127.0.0.1", resolve));
+    const addr = tcpServer.address() as net.AddressInfo;
+    const accepted = new Promise<net.Socket>((resolve) => tcpServer.once("connection", resolve));
+    const client = SocketTransport.connectTo(addr.port, "127.0.0.1");
+    await client.connect();
+    const peer = await accepted;
+    const rawClient = (client as unknown as { socket: net.Socket | null }).socket;
+    if (!rawClient) throw new Error("connected client socket must exist");
+
+    try {
+      await client.disconnect();
+      await expect(
+        timeout(new Promise<void>((resolve) => {
+          const check = () => (rawClient.destroyed ? resolve() : setTimeout(check, 5));
+          check();
+        }), 1000),
+      ).resolves.toBeUndefined();
+      expect(peer.destroyed).toBe(false);
+    } finally {
+      rawClient.destroy();
+      peer.destroy();
+      tcpServer.close();
+    }
   });
 });

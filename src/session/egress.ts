@@ -107,6 +107,8 @@ export class Egress {
   private queue: EgressItem[] = [];
   private draining = false;
   private ended = false;
+  private closePromise: Promise<void> | null = null;
+  private resolveClose: (() => void) | null = null;
 
   constructor(
     private readonly writer: EgressWriter,
@@ -142,12 +144,19 @@ export class Egress {
   /**
    * Shut the egress down: queued frames flush FIFO, then the writer is ended
    * and the drain loop exits. Subsequent sends fail. Marks the connection
-   * closed for `onClosed` watchers.
+   * closed for `onClosed` watchers immediately; the returned Promise resolves
+   * only after the writer has ended (or teardown has already completed).
    */
-  close(): void {
+  close(): Promise<void> {
     this.host.markDisconnected();
-    this.enqueue({ kind: "close" });
     this.closedSignal.markClosed();
+    if (this.closePromise) return this.closePromise;
+    if (this.ended) return Promise.resolve();
+    this.closePromise = new Promise((resolve) => {
+      this.resolveClose = resolve;
+    });
+    this.enqueue({ kind: "close" });
+    return this.closePromise;
   }
 
   /** Mark the connection closed for `onClosed` watchers (idempotent). */
@@ -209,15 +218,17 @@ export class Egress {
       if (item.kind === "frame" && item.writeAck) item.writeAck.reject(XacppError.closed());
     }
     this.closedSignal.markClosed();
+    this.resolveClose?.();
   }
 
   /** Flush done: end the writer and stop the drain loop. */
   private shutdownWriter(): void {
     this.ended = true;
     try {
-      this.writer.end(() => {});
+      this.writer.end(() => this.resolveClose?.());
     } catch {
       // Writer already destroyed — nothing left to do.
+      this.resolveClose?.();
     }
   }
 

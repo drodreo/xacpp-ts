@@ -182,8 +182,11 @@ export class SocketTransport implements XacppTransport, TransferWiring {
     // never routed into session state.
     this.transferHandlers = null;
 
-    // Shut the egress down (queued frames flush FIFO before the writer closes).
-    this.egress?.close();
+    // Flush queued frames before destroying the local socket. Ending only the
+    // writer can otherwise leave the read side alive indefinitely when the peer
+    // keeps its half open.
+    const socket = this.socket;
+    const egressClosed = this.egress?.close();
     this.egress = null;
 
     // Abort all inflight handlers
@@ -216,6 +219,10 @@ export class SocketTransport implements XacppTransport, TransferWiring {
     this.rejectAllPending();
 
     this.socket = null;
+    if (socket) {
+      await egressClosed;
+      socket.destroy();
+    }
     console.debug("[xacpp:socket] disconnected");
   }
 
@@ -390,7 +397,7 @@ export class SocketTransport implements XacppTransport, TransferWiring {
     // never routed into session state.
     this.transferHandlers = null;
     this.rejectAllPending();
-    this.egress?.close();
+    void this.egress?.close();
     this.egress = null;
   }
 
