@@ -141,7 +141,7 @@ export class StdioTransport implements XacppTransport, TransferWiring {
     this.transferHandlers = null;
 
     // Shut the egress down (queued frames flush FIFO before the writer closes).
-    this.egress?.close();
+    void this.egress?.close();
     this.egress = null;
     this._connected = false;
 
@@ -311,7 +311,7 @@ export class StdioTransport implements XacppTransport, TransferWiring {
     // death — detach the transfer hooks now (same as the socket transport).
     this.transferHandlers = null;
     this.rejectAllPending();
-    this.egress?.close();
+    void this.egress?.close();
     this.egress = null;
   }
 

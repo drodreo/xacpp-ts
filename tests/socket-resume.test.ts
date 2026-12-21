@@ -129,27 +129,22 @@ async function runReceiverDisconnectScenario(establishDelay: number): Promise<vo
   await settle(300);
   expect(delivered).toBe(deliveredPrefix);
 
-  // THE DISCONNECT: the receiver detaches its transport — per SPEC §5 the
-  // transfer mount detaches with it, immediately. Its transport-level
-  // listeners are gone, but the raw socket stays observable: a frame-level
-  // probe counts what still arrives.
+  // THE DISCONNECT: the receiver detaches its transport and destroys the
+  // physical socket. Its prefix slot and delivered bytes survive, while the
+  // dead connection can no longer drive the transfer state machine.
   await c1.server.disconnect();
-  const arrivedBinary = countBinaryFrames(c1.rawServerSocket);
 
   // The full remainder enters the holder's copy and its egress queue while
   // the holder is still wired (the copy must cover the declared total —
   // the verdict-driven retransmission resends exactly these frames).
   await sink.write(payload.subarray(deliveredPrefix));
 
-  // The holder tears its connection down: the egress flushes its queued
-  // frames FIFO across the dying link (graceful close — see Egress.close).
+  // The holder tears its connection down too. Any queued frames that left
+  // before the peer close are detached from session state; the new
+  // connection's RESUME verdict is the sole closure signal.
   await c1.client.disconnect();
 
-  // The residual frames physically arrive at the peer's dead transport…
   await settle(700);
-  expect(arrivedBinary()).toBeGreaterThan(0);
-  // …and are dropped at the frame level: no new slot, no reassembly, no
-  // delivery — the mount was detached at the disconnect instant.
   expect(sessionB.pendingCount).toBe(1); // the delivered prefix's open slot only
   expect(delivered).toBe(deliveredPrefix);
 
@@ -183,7 +178,7 @@ async function runReceiverDisconnectScenario(establishDelay: number): Promise<vo
 }
 
 describe("socket recovery — SPEC §5 transfer recovery revision (1.1.1)", () => {
-  it("receiver disconnect drops residual frames, then the resumed transfer confirms (fast establish)", async () => {
+  it("receiver disconnect preserves only the delivered prefix, then the resumed transfer confirms (fast establish)", async () => {
     await runReceiverDisconnectScenario(0);
   }, 30_000);
 
@@ -205,12 +200,18 @@ describe("socket recovery — SPEC §5 transfer recovery revision (1.1.1)", () =
     sessionB.wire(c1.server);
     sessionA.wire(c1.client);
 
+    // Detach the receiver mount before the holder starts flushing. Keeping
+    // the bare transport and raw socket alive lets the residual frames
+    // physically arrive without being reassembled into session state.
+    sessionB.unwire();
+    const arrivedBinary = countBinaryFrames(c1.rawServerSocket);
+
     // THE DEADLOCK WINDOW (report-faithful shape): the whole transaction is
     // queued into the sender's egress in one call — a 16 MiB payload is
     // 16384 working frames, none of which have been written when the very
     // next statement tears the connection down — then the disconnect: the
     // egress flushes ALL of it FIFO across the dying link, and the frames
-    // arrive at the peer on their own, after both mounts are detached.
+    // arrive at the peer's detached reader.
     const completions: BinarySendResult[] = [];
     const txid = sessionA.sendBinary(pattern(16 * 1024 * 1024), (r) => completions.push(r));
     await c1.client.disconnect();
@@ -220,6 +221,7 @@ describe("socket recovery — SPEC §5 transfer recovery revision (1.1.1)", () =
     // was opened, nothing was answered (SPEC §3/§5 — the holder's closure
     // signal is the RESUME verdict, never a data-frame reply).
     await settle(1_500);
+    expect(arrivedBinary()).toBeGreaterThan(0);
     expect(sessionB.pendingCount).toBe(0);
 
     // Reconnection: same sessions, fresh transport; the receiver wires
