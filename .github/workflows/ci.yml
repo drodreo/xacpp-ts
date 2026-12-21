@@ -37,3 +37,6 @@ jobs:
       # runtime and types, so this check must run after Build.
       - name: Typecheck (examples)
         run: pnpm exec tsc -p examples/tsconfig.json --noEmit
+
+      - name: Package
+        run: pnpm pack
